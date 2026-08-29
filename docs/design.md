@@ -1,65 +1,40 @@
 # Design Rationale {#design-rationale}
 
-`switon/yaml` keeps YAML narrow on purpose: one reviewable subset, explicit interpolation, and clear parse failures.
+## Why parse before resolving variables? {#parsing-interpolation-separate}
+
+Consider `label: ${LABEL}` with a runtime value of `Release: 2 # stable`.
+Text substitution before parsing would expose the colon and comment marker to
+the YAML parser. Switon builds the array first. The whole replacement becomes
+one string, so it cannot add a mapping key or turn part of the value into a comment.
+
+This order also lets the Kernel read a document’s `parameters` before constructing
+the variable map. A Markdown reader can stop after parsing, leaving placeholders
+in a prompt available for the application that understands them.
+
+## Why keep a writer beside the reader? {#why-dump}
+
+A command that changes one server in a shared configuration file should preserve
+other servers’ placeholders. Start with `parse()`, update the array and call
+`dump()` or `write()`. Once a token has been resolved, the writer cannot infer
+whether the original value came from a variable, a default or a literal.
+
+The writer quotes ambiguous strings and keeps a decimal point on whole-valued
+floats. It can reformat an inline list as a block when the line gets long.
+The writer uses double quotes when block indentation or clipping would discard spaces
+or trailing line breaks. It writes small decimals without exponents so they remain floats.
+Compare parsed values when checking generated configuration.
+
+## What does the subset leave out? {#strict-subset}
+
+An entry such as `- host: db1` is common in server lists and API descriptions.
+Its first key sets the indentation for the rest of that item. Both this form
+and a dash on a separate line produce the same PHP array.
+
+The subset keeps data local to each entry. It excludes aliases, merge keys and
+custom tags. Use a general YAML parser when a document depends on those features.
 
 ## See also {#see-also}
 
-- [YAML Package](README.md) — usage, subset shape, and placeholder flow
-- [FAQ](faq.md#yaml-faq) — short answers for fit and unsupported syntax
-
----
-
-## Core Problem {#core-problem}
-
-Config-like YAML becomes hard to trust when the accepted shape is too broad.
-
-- anchors and aliases make documents harder to reason about
-- tags and merge keys add behavior that is easy to miss in review
-- placeholder handling becomes unclear when parsing and substitution blur together
-
-The package keeps the common shape small and predictable.
-
-## Why A Strict Subset {#strict-subset}
-
-`switon/yaml` is not trying to be a full YAML engine.
-
-It standardizes the part of YAML Switon uses most often:
-
-- mappings
-- sequences
-- common scalars
-- block scalars
-- simple placeholder resolution
-
-The trade-off is less YAML compatibility. The gain is easier review and easier replacement.
-
-## Why Parsing And Interpolation Stay Separate {#parsing-interpolation-separate}
-
-Parsing should answer one question: what value tree does this document describe?
-
-Interpolation answers a different one: which parsed strings need runtime values filled in?
-
-Keeping those steps separate makes both phases easier to test and easier to explain.
-
-## Why Dump Lives Beside Read {#why-dump}
-
-Config workflows need array → YAML as a first-class path. Emitting through JSON is awkward and does not guarantee subset shape.
-
-`YamlWriter` dumps subset YAML meant to round-trip through `YamlReader`. Compact output uses a default line width of 80: scalar-only lists may stay on one flow line, associative maps always break to block, and multiline strings prefer double-quoted one-liners when they fit. `write()` is only a thin filesystem wrapper around `dump()`. There is no reverse-interpolation.
-
-## Why Failures Stay Specific {#failures-specific}
-
-`YamlParseException` marks subset violations and invalid placeholder syntax.
-
-That keeps YAML failures easy to recognize without introducing a second error style for this package.
-
-## Deliberate Boundary {#deliberate-boundary}
-
-The package does not own arbitrary YAML compatibility.
-
-- no anchors or aliases
-- no tags
-- no merge keys
-- no flow mappings
-
-That boundary makes the subset easier to standardize across Switon components and app config paths.
+- [Syntax reference](../subset.md)
+- [Load a server list](README.md#subset-shape)
+- [Read Markdown metadata](README.md#frontmatter)

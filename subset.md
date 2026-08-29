@@ -18,8 +18,9 @@ Any parser claiming compatibility with this subset MUST follow the rules in this
 - The document is a **single YAML document**.
 - Multi‑document markers (`---`, `...`) are **not allowed**.
 - The character encoding is **UTF‑8**.
-- **Tabs are not allowed** for indentation (spaces only).
-- Lines MAY be empty. Empty lines are ignored.
+- Use spaces for indentation. Raw tabs are rejected on data lines and in block scalars.
+  Write `\t` inside a double-quoted string for a tab character.
+- Lines MAY be empty. Empty lines outside block scalar content are ignored (see 8.2 for block scalar content).
 
 If any of the above rules is violated, the document is considered **invalid Switon YAML**.
 
@@ -74,8 +75,7 @@ database:
 ### 3.2. Mapping ordering and duplicates
 
 - The relative order of keys in a mapping is preserved.
-- If the same key appears more than once in the same mapping, behaviour is **undefined** and such documents SHOULD be
-  rejected.
+- Duplicate keys in the same mapping MUST be rejected, including when the previous value is null.
 
 ---
 
@@ -109,6 +109,11 @@ databases:
   - host: db2
     port: 5433
 ```
+
+A mapping can start on the dash line or on the next indented line. Align subsequent
+keys with the first key. Quote a scalar containing a colon followed by a space,
+such as `- 'name: literal'`. A URL such as `- https://example.com/docs#intro` is a string.
+An empty item with no indented continuation represents null.
 
 ### 4.2. Mixed mappings and sequences
 
@@ -160,7 +165,8 @@ They are case‑sensitive.
 
 ### 5.3. Integers
 
-- A sequence of digits (optionally prefixed by `-`) is interpreted as a decimal integer.
+- Decimal digits with an optional leading minus sign represent an integer. Multi-digit values with a leading zero remain
+  strings.
 
 ### 5.4. Floats
 
@@ -267,7 +273,10 @@ replacement strings before substitution.
 
 ## 7. Comments
 
-- A comment starts with `#` and continues until the end of the line.
+- Outside quoted strings and block scalar content, a comment begins with `#` at the
+  start of a line or after whitespace and continues to the end of the line.
+- A hash within a plain value is data, as in `/docs#setup`. Quote items beginning
+  with a hash in flow sequences, for example `['#php', 'C#']`.
 - A full line may be a comment:
 
   ```yaml
@@ -295,8 +304,8 @@ OpenAPI‑style YAML remain readable by `YamlReader`.
 
 - **Literal** preserves line breaks between content lines (after indentation is stripped).
 - **Folded** joins consecutive non‑empty lines with a single space; an **empty content line** inserts a newline in the
-  result; a content line that **starts with a space** after block indentation is stripped forces a line break before
-  that line (YAML “more‑indented” break), then leading spaces on that line are trimmed for the folded segment.
+  result. A line that starts with a space after block indentation is stripped breaks the
+  surrounding paragraph on both sides. The folded segment drops that line’s leading spaces.
 
 Optional **block header** after `|` or `>` (YAML 1.2 order, both variants):
 
@@ -308,8 +317,8 @@ Optional **block header** after `|` or `>` (YAML 1.2 order, both variants):
 
 Examples: `|-`, `|+`, `|2`, `|2-`, `|-2`, `>+`, `>-`, `>2`.
 
-The header MUST contain only optional chomping, optional digits, optional second chomping (the other order), and spaces;
-anything else (e.g. `|bad`) is invalid.
+The header MUST contain only optional chomping, optional digits, optional second chomping (the other order), and
+spaces; anything else (e.g. `|bad`) is invalid.
 
 ### 8.2. Content lines
 

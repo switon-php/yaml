@@ -1,142 +1,100 @@
 # YAML Package {#yaml-package}
 
-`switon/yaml` parses and emits the Switon YAML subset, and can resolve `${NAME}` placeholders in a second pass.
-
-**Key features:**
-
-- **Strict subset** — predictable mappings, sequences, scalars, and block scalars
-- **Two-step model** — `parse()` reads YAML syntax, then `interpolate()` resolves placeholders
-- **Convenient `read()` path** — parse and interpolate in one call when you already have variables
-- **Array → YAML emit** — `YamlWriterInterface::dump()` / `write()` for config-style documents
-- **Clear parse failures** — `YamlParseException` marks invalid subset input
-
----
+Do you need the document as written, or the settings for this run? That choice
+determines when to resolve placeholders. Switon also reads YAML metadata from Markdown.
 
 ## Installation {#installation}
 
-**Requirements:** PHP 8.3+, `ext-json`, plus `switon/core`.
+Requires PHP 8.3+ and `ext-json`.
 
 ```bash
 composer require switon/yaml
 ```
 
----
+## Which method should I use? {#quick-start}
 
-## Quick Start {#quick-start}
+| Task | Method | Result |
+| --- | --- | --- |
+| Edit a template | `YamlReaderInterface::parse()` | PHP array with placeholder text intact |
+| Resolve values later | `YamlReaderInterface::interpolate()` | A new array with substitutions in string values |
+| Load settings from text or a file | `YamlReaderInterface::read()` or `load()` | Parsed and interpolated array |
+| Generate text or save a file | `YamlWriterInterface::dump()` or `write()` | YAML text or a filesystem write |
+| Split Markdown metadata and body | `FrontmatterReaderInterface::parse()` or `read()` | A document or `null` when the fence is missing |
 
-Inject `YamlReaderInterface` when you are already inside framework wiring.
+Inject these interfaces in services. Standalone `new YamlReader()` and `new YamlWriter()`
+work for in-memory operations. File methods require an injected filesystem.
 
-```php
-use Switon\Core\Attribute\Autowired;
-use Switon\Yaml\YamlReaderInterface;
-
-final class ConfigLoader
-{
-    #[Autowired] protected YamlReaderInterface $yamlReader;
-
-    public function load(string $yaml, array $vars): array
-    {
-        return $this->yamlReader->read($yaml, $vars);
-    }
-}
-```
-
-At bootstrap edges, `new Switon\Yaml\YamlReader()` also works.
-
-### Write Config YAML {#write-config-yaml}
-
-Inject `YamlWriterInterface` when you need array → YAML without going through JSON.
+## How do I load a list of servers? {#subset-shape}
 
 ```php
-use Switon\Core\Attribute\Autowired;
-use Switon\Yaml\YamlWriterInterface;
+require 'vendor/autoload.php';
 
-final class ConfigSaver
-{
-    #[Autowired] protected YamlWriterInterface $yamlWriter;
+$yaml = <<<'YAML'
+servers:
+  - name: primary
+    host: ${DB_HOST:-localhost}
+    port: 5432
+    tags: [read, write]
+  - name: replica
+    host: replica.internal
+    port: 5432
+YAML;
 
-    /** @param array<int|string, mixed> $data */
-    public function save(string $file, array $data): void
-    {
-        $this->yamlWriter->write($file, $data);
-    }
-
-    /** @param array<int|string, mixed> $data */
-    public function toString(array $data): string
-    {
-        return $this->yamlWriter->dump($data);
-    }
-}
+$reader = new Switon\Yaml\YamlReader();
+$config = $reader->read($yaml, ['DB_HOST' => 'db.internal']);
+echo $config['servers'][0]['host']; // db.internal
 ```
 
-`dump()` returns block-style subset YAML. `write()` dumps and persists via `FilesystemInterface`, adding a trailing newline when the body is non-empty.
+Align `host` with `name`. A dash on its own line followed by an indented mapping
+works too. Use inline lists for scalar items and indented blocks for nested data.
+For multiline text, `|` preserves line breaks and `>` folds ordinary lines. Use `|-` or
+`>-` to drop the final line break, including before the next key.
 
+## Where do variables come from? {#placeholders}
+
+The reader uses the array you pass. Switon’s Kernel builds that array from the
+environment and then applies scalar entries from the root `parameters` mapping.
+Calling the reader directly leaves that choice to you.
+
+| YAML value | Variables | PHP result |
+| --- | --- | --- |
+| `5432` | none | `5432` (int) |
+| `${PORT}` | `['PORT' => 5432]` | `'5432'` (string) |
+| `${DEBUG:-true}` | `['DEBUG' => false]` | `'false'` (string) |
+| `${HOST:-localhost}` | `['HOST' => '']` | `'localhost'` |
+| `${TOKEN}` | none | `YamlParseException` |
+
+Names start with a letter and contain letters, digits or underscores. Values are
+substituted once. Keys stay unchanged. Quotes do not disable interpolation.
+
+## How do I update a template? {#write-config-yaml}
+
+Follow the [parse, edit and dump example](../README.md#quick-start). Use `parse()`
+before editing so that a machine’s resolved settings stay out of the saved template.
+The writer generates fresh formatting from the array. Comments and original quote
+styles are lost. Use `write()` to save through the injected filesystem.
+
+## How do I read Markdown frontmatter? {#frontmatter}
+
+Given this file, call `$frontmatter->read($file)` on an injected
+`FrontmatterReaderInterface`. For Markdown already in memory, call `parse($text)`.
+
+```markdown
 ---
-
-## Core Concepts {#core-concepts}
-
-### Read, Parse, Interpolate {#read-parse-interpolate}
-
-- `parse()` turns YAML into a PHP array
-- `interpolate()` walks parsed string values and resolves placeholders
-- `read()` combines both steps
-
-### Dump And Write {#dump-and-write}
-
-- `dump()` turns a PHP array into Switon YAML subset text
-- `write()` dumps and writes through the filesystem
-- associative arrays always use block mappings
-- scalar-only lists use flow `[...]` when the whole line fits the width (default 80)
-- multiline strings use double-quoted escapes when they fit, otherwise literal `|` / `|-`
-- emitted documents are meant to round-trip through `YamlReaderInterface`
-- there is no reverse-interpolation step
-
-### Subset Shape {#subset-shape}
-
-The subset supports:
-
-- mappings
-- sequences
-- plain, single-quoted, and double-quoted scalars
-- integers, floats, booleans, and `null`
-- literal and folded block scalars
-- one-level flow sequences with scalar items
-
-The subset does not support anchors, aliases, tags, merge keys, or flow mappings.
-
-The normative grammar is documented in `packages/yaml/subset.md`.
-
-### Placeholders {#placeholders}
-
-Placeholders use `${NAME}` or `${NAME:-default}`.
-
-- placeholder names must start with a letter and contain only letters, digits, and underscores
-- placeholder values must be `string`, `int`, `float`, or `bool`
-- missing values are an error unless a default is present; an empty string also falls back to the default
-- interpolation runs over parsed strings, even if the original YAML used quotes
-
-### Errors {#security-and-errors}
-
-Use `YamlParseException` for invalid subset input or invalid placeholder syntax.
-
+name: reviewer
+description: Review ${PROJECT}
 ---
+Check the changes.
+```
 
-## Keep in Mind {#keep-in-mind}
-
-- This package is for the Switon YAML subset, not full YAML.
-- Parsing and interpolation are separate on purpose.
-- Prefer `YamlWriter` over JSON when emitting config YAML.
-- Scalar-only documents are out of scope.
-- Tabs, multi-document markers, anchors, aliases, tags, and merge keys are rejected.
-- Duplicate mapping keys are rejected.
-- Plain `null`, `~`, `true`, and `false` are recognized only in lowercase.
-- Plain integers and decimal floats are converted; hex and scientific notation stay strings.
-- Empty or comment-only input parses to `[]`.
-
----
+The document’s `meta['description']` is the literal string `Review ${PROJECT}`.
+Its `body` is `Check the changes.` with surrounding whitespace trimmed.
+Start the file with a line containing `---` and close it with a separate `---` line.
+Adjacent fences give empty metadata. A line such as `---more` does not close the block.
+Malformed YAML inside the fences raises `Switon\Yaml\Exception\YamlParseException`.
 
 ## Next {#next}
 
-- **Need setup questions answered quickly:** [FAQ](faq.md#yaml-faq)
-- **Need design trade-offs:** [Design Rationale](design.md#design-rationale)
-- **Need OpenAPI YAML workflows:** [OpenAPI Package](https://github.com/switon-php/openapi/blob/main/docs/README.md)
+- [Check syntax and scalar rules](../subset.md)
+- [Diagnose unexpected values](faq.md#placeholder-strings)
+- [Why parsing and interpolation are separate](design.md#parsing-interpolation-separate)

@@ -4,22 +4,36 @@ declare(strict_types=1);
 
 namespace Switon\Yaml;
 
+use Switon\Core\Attribute\AiEntry;
+
 /**
- * Split YAML frontmatter from Markdown and parse metadata via {@see YamlReaderInterface}.
+ * Split Markdown metadata from the body without expanding placeholders.
+ *
+ * Road-signs:
+ * - parsed metadata and trimmed body: FrontmatterDocument
+ * - optional placeholder expansion: YamlReaderInterface::interpolate()
+ *
+ * @see \Switon\Yaml\FrontmatterDocument
+ * @see \Switon\Yaml\YamlReaderInterface
  */
+#[AiEntry('frontmatter', 'front-matter', 'markdown-metadata')]
 interface FrontmatterReaderInterface
 {
     /**
-     * Read a file and parse frontmatter.
+     * Read the file and apply `parse()`. Missing frontmatter returns `null`.
      *
-     * @throws \Switon\Core\Exception\FileNotFoundException
+     * @throws \Switon\Core\Exception\FileNotFoundException The file is missing or unreadable.
+     * @throws \Switon\Yaml\Exception\YamlParseException The fenced metadata contains invalid YAML.
      */
     public function read(string $file): ?FrontmatterDocument;
 
     /**
-     * Parse frontmatter from a Markdown string (no path-derived id).
+     * Read frontmatter starting at the beginning of the Markdown. Keep placeholders
+     * literal in metadata and trim surrounding whitespace from the remaining body.
      *
-     * @return FrontmatterDocument|null null when the text has no valid frontmatter fence
+     * @return FrontmatterDocument|null Null when no frontmatter block is detected.
+     *
+     * @throws \Switon\Yaml\Exception\YamlParseException The fenced metadata contains invalid YAML.
      */
     public function parse(string $markdown): ?FrontmatterDocument;
 }

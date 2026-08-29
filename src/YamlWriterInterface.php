@@ -4,31 +4,35 @@ declare(strict_types=1);
 
 namespace Switon\Yaml;
 
+use Switon\Core\Attribute\AiEntry;
+
 /**
  * Emit PHP arrays as Switon YAML subset documents.
  *
- * Output is meant to round-trip through {@see YamlReaderInterface}.
- * No placeholder reverse-interpolation.
+ * Use {@see YamlReaderInterface::parse()} to keep placeholders when editing a template.
+ * Formatting and comments are lost when the document is converted to an array.
  *
  * Compact heuristics (default line width 80): scalar-only lists may use flow
  * <code>[...]</code>; associative arrays stay block; multiline strings prefer
  * double-quoted one-liners when they fit, otherwise literal <code>|</code>.
  *
  * Road-signs:
- * - dump(): array → YAML string
- * - write(): dump + {@see \Switon\Core\FilesystemInterface::write()}
- * - singleQuoted(): always-quote a scalar (stub builders / forced-quote keys)
+ * - preserve placeholder text before editing: YamlReaderInterface::parse()
+ * - file aliases and writes: FilesystemInterface
  *
  * @see YamlWriter
  * @see YamlReaderInterface
  */
+#[AiEntry('yaml-writer', 'yaml-dump')]
 interface YamlWriterInterface
 {
     /**
-     * Dump a PHP array as Switon YAML subset text.
+     * Emit a root mapping. A top-level PHP list produces numeric mapping keys.
+     * Place a list under a mapping key to emit a YAML sequence. An empty root produces an empty string.
      *
      * @param array<int|string, mixed> $data
-     * @param int $lineWidth Preferred max characters per emitted line (compact vs block)
+     * @param int $baseIndent Number of two-space indentation levels.
+     * @param int $lineWidth Preferred byte limit for choosing compact or block layout.
      */
     public function dump(array $data, int $baseIndent = 0, int $lineWidth = 80): string;
 
@@ -38,7 +42,8 @@ interface YamlWriterInterface
      * Ensures the written file ends with a trailing newline when non-empty.
      *
      * @param array<int|string, mixed> $data
-     * @param int $lineWidth Preferred max characters per emitted line (compact vs block)
+     * @param int $baseIndent Number of two-space indentation levels.
+     * @param int $lineWidth Preferred byte limit for choosing compact or block layout.
      */
     public function write(string $file, array $data, int $baseIndent = 0, int $lineWidth = 80): void;
 
