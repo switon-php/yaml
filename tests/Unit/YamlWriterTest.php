@@ -24,6 +24,20 @@ class YamlWriterTest extends TestCase
         return (new YamlReader())->parse($yaml);
     }
 
+    public function testWideTextKeepsSignificantWhitespaceInMappingsAndLists(): void
+    {
+        foreach (["   first\nsecond", "\n  first\nsecond", "first\n  \nsecond", "first\n\n", "\n\n"] as $value) {
+            $data = ['text' => $value, 'items' => [$value, 'next']];
+            $this->assertSame($data, $this->parse($this->writer()->dump($data, 0, 5)));
+        }
+    }
+
+    public function testSmallDecimalsKeepTheirTypeAndPrecision(): void
+    {
+        $data = ['values' => [0.0000001, -0.00001234, 0.1234567890123456, 1.0]];
+        $this->assertSame($data, $this->parse($this->writer()->dump($data)));
+    }
+
     public function testDumpQuotesKeysAndScalarsAndNestedSequences(): void
     {
         $yaml = $this->writer()->dump([
@@ -60,7 +74,7 @@ class YamlWriterTest extends TestCase
         $this->assertStringContainsString("hash: 'a#b'", $yaml);
         $this->assertStringContainsString("quote: 'a''b'", $yaml);
         $this->assertStringContainsString("bool: true", $yaml);
-        $this->assertStringContainsString("null: null", $yaml);
+        $this->assertStringContainsString("'null': null", $yaml);
         $this->assertStringContainsString("int: 1", $yaml);
         $this->assertStringContainsString("float: 1.5", $yaml);
         $this->assertStringContainsString("'numeric key':", $yaml);
@@ -322,13 +336,12 @@ YAML, $yaml);
         );
     }
 
-    public function testDumpTrailingSpaceScalarIsNotQuoted(): void
+    public function testDumpQuotesTrailingSpaceToPreserveIt(): void
     {
         $yaml = $this->writer()->dump(['trail' => 'x ']);
 
-        $this->assertSame('trail: x ', $yaml);
-        // Reader trims plain scalars, so trailing spaces do not round-trip.
-        $this->assertSame(['trail' => 'x'], $this->parse($yaml));
+        $this->assertSame("trail: 'x '", $yaml);
+        $this->assertSame(['trail' => 'x '], $this->parse($yaml));
     }
 
     public function testDumpUnsupportedScalarTypesBecomeEmptyQuotedString(): void
@@ -337,6 +350,14 @@ YAML, $yaml);
 
         $this->assertSame("obj: ''", $yaml);
         $this->assertSame(['obj' => ''], $this->parse($yaml));
+    }
+
+    public function testDumpNonFiniteFloatsBecomeEmptyQuotedString(): void
+    {
+        $yaml = $this->writer()->dump(['inf' => INF, 'neg' => -INF, 'nan' => NAN]);
+
+        $this->assertSame("inf: ''\nneg: ''\nnan: ''", $yaml);
+        $this->assertSame(['inf' => '', 'neg' => '', 'nan' => ''], $this->parse($yaml));
     }
 
     public function testDumpFalseAndNestedEmpty(): void
@@ -623,16 +644,21 @@ YAML, $yaml);
         $this->assertSame(['weird' => ['0' => 'a', '2' => 'b']], $this->parse($yaml));
     }
 
+    public function testDumpPreservesQuotedKeysTrailingSpacesAndIntegralFloats(): void
+    {
+        $data = ['http:port' => 80, 'null' => 'keep ', 'numbers' => [1.0, -2.0, 3]];
+        $this->assertSame($data, $this->parse($this->writer()->dump($data)));
+    }
+
     public function testDumpZeroFloatAndNegativeNumbers(): void
     {
         $yaml = $this->writer()->dump([
             'nums' => [0.0, -1, -2.5],
         ]);
 
-        $this->assertSame('nums: [0, -1, -2.5]', $yaml);
+        $this->assertSame('nums: [0.0, -1, -2.5]', $yaml);
         $parsed = $this->parse($yaml);
-        // Plain `0` re-parses as int; floats keep a decimal point.
-        $this->assertSame(0, $parsed['nums'][0]);
+        $this->assertSame(0.0, $parsed['nums'][0]);
         $this->assertSame(-1, $parsed['nums'][1]);
         $this->assertSame(-2.5, $parsed['nums'][2]);
     }

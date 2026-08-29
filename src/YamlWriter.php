@@ -6,6 +6,7 @@ namespace Switon\Yaml;
 
 use Switon\Core\Attribute\Autowired;
 use Switon\Core\FilesystemInterface;
+use Switon\Core\Json;
 
 use function array_is_list;
 use function ctype_digit;
@@ -38,9 +39,8 @@ use function substr;
  *   <code>|</code> / <code>|-</code>
  *
  * Road-signs:
- * - dump(): subset-safe emit with compact heuristics
- * - write(): dump + file write
- * - singleQuoted(): forced single-quote escape for stub builders
+ * - template editing without interpolation: YamlReaderInterface::parse()
+ * - file output: FilesystemInterface
  *
  * @see YamlWriterInterface
  * @see YamlReaderInterface
@@ -209,7 +209,10 @@ class YamlWriter implements YamlWriterInterface
 
     protected function formatLiteralScalar(string $pad, string $value): string
     {
-        if (str_contains($value, "\t") || str_contains($value, "\r")) {
+        // Inferred indentation and clipping would discard significant whitespace.
+        if (str_contains($value, "\t") || str_contains($value, "\r")
+            || str_ends_with($value, "\n\n") || preg_match('/\A\n* |^ +$/m', $value)
+        ) {
             return $this->doubleQuoted($value);
         }
 
@@ -238,7 +241,7 @@ class YamlWriter implements YamlWriterInterface
         if ($k !== '' && ctype_digit($k)) {
             return "'" . $k . "'";
         }
-        if (preg_match('/^[a-zA-Z_]\w*$/', $k) === 1) {
+        if ($k !== 'null' && preg_match('/^[a-zA-Z_]\w*$/', $k) === 1) {
             return $k;
         }
 
@@ -262,7 +265,24 @@ class YamlWriter implements YamlWriterInterface
         if (is_bool($v)) {
             return $v ? 'true' : 'false';
         }
-        if (is_int($v) || is_float($v)) {
+        if (is_float($v) && !is_finite($v)) {
+            // Non-finite floats have no subset representation; match other unsupported scalar types.
+            return "''";
+        }
+        if (is_float($v) && floor($v) === $v) {
+            return sprintf('%.0F', $v) . '.0';
+        }
+        if (is_float($v)) {
+            // Non-integral floats can use a negative exponent. The subset reads exponents as text.
+            $decimal = Json::stringify($v, JSON_PRESERVE_ZERO_FRACTION);
+            if (str_contains($decimal, 'e-')) {
+                [$mantissa, $exponent] = explode('e-', $decimal);
+                $digits = str_replace(['-', '.'], '', $mantissa);
+                return ($v < 0 ? '-' : '') . '0.' . str_repeat('0', (int)$exponent - 1) . $digits;
+            }
+            return $decimal;
+        }
+        if (is_int($v)) {
             return (string)$v;
         }
         if (!is_string($v)) {
@@ -274,12 +294,16 @@ class YamlWriter implements YamlWriterInterface
         if (
             $v === ''
             || str_starts_with($v, ' ')
+            || str_ends_with($v, ' ')
             || str_starts_with($v, '-')
             || str_contains($v, ': ')
             || str_contains($v, '#')
             || preg_match('/[:@`[\]{},&*!|>%"\'\\\\]/', $v) === 1
             // Keep digit-like / bool-like strings as strings on round-trip (mcp.yml env/headers).
-            || preg_match('/^(?:null|true|false|yes|no|on|off|~|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)$/i', $v) === 1
+            || preg_match(
+                '/^(?:null|true|false|yes|no|on|off|~|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)$/i',
+                $v
+            ) === 1
         ) {
             return $this->singleQuoted($v);
         }
