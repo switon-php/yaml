@@ -36,10 +36,13 @@ use function trim;
  * formatters; see <code>subset.md</code>.
  *
  * Road-signs:
- * - load(): path via {@see FilesystemInterface} then read()
- * - read(): parse + interpolate pipeline
- * - parse(): subset parser and structural validation
- * - interpolate(): placeholder expansion over parsed arrays
+ * - config file selection and merging: Config
+ * - Markdown metadata without interpolation: FrontmatterReaderInterface
+ * - config editing and serialization: YamlWriterInterface
+ *
+ * @see \Switon\Kernel\Config
+ * @see \Switon\Yaml\FrontmatterReaderInterface
+ * @see \Switon\Yaml\YamlWriterInterface
  */
 class YamlReader implements YamlReaderInterface
 {
@@ -68,7 +71,7 @@ class YamlReader implements YamlReaderInterface
     {
         $lines = Strings::rawLines($yaml);
 
-        /** @var list<array{indent: int, type: 'map'|'seq', value: mixed, pendingKey: string|null, pendingSeq: bool}> $stack */
+        /** @var list<array{indent: int, type: 'map'|'seq', value: mixed, pending: bool}> $stack */
         $stack = [];
         $root = null;
 
@@ -94,15 +97,17 @@ class YamlReader implements YamlReaderInterface
             $indent = $this->countLeadingSpaces($line);
 
             // Reject unsupported top-level constructs (subset constraints).
-            if ($trimmed === '---' || $trimmed === '...') {
+            $marker = $this->stripTrailingYamlComment($trimmed);
+            if ($marker === '---' || $marker === '...') {
                 YamlParseException::raise('Multi-document markers are not allowed (line {line})', [
                     'line' => $lineNumber,
                 ]);
             }
-            if ($trimmed[0] === '!') {
-                YamlParseException::raise('Tags are not supported (line {line})', [
-                    'line' => $lineNumber,
-                ]);
+            if ($trimmed[0] === '!' || $trimmed[0] === '{') {
+                $message = $trimmed[0] === '!'
+                    ? 'Tags are not supported (line {line})'
+                    : 'Flow mapping is not supported (line {line})';
+                YamlParseException::raise($message, ['line' => $lineNumber]);
             }
 
             // Move up stack to current indentation.
@@ -117,45 +122,37 @@ class YamlReader implements YamlReaderInterface
                 ]);
             }
 
-            // If we have a pending container to create (mapping key with empty value, or sequence item '-'),
-            // and indentation increased, create the child container based on current line kind.
+            // Only the immediately preceding empty entry can own an indented block.
             if ($stack !== []) {
-                $topIdx = count($stack) - 1;
-                $top = &$stack[$topIdx];
-
-                if ($indent > $top['indent'] && ($top['pendingKey'] !== null || $top['pendingSeq'])) {
-                    $childType = str_starts_with($trimmed, '-') ? 'seq' : 'map';
-                    $child = [];
-
-                    if ($top['pendingKey'] !== null) {
-                        $top['value'][$top['pendingKey']] = $child;
-                        $top['pendingKey'] = null;
-                    } else {
-                        // pending sequence item
-                        $top['value'][] = $child;
-                        $top['pendingSeq'] = false;
+                $top = &$stack[count($stack) - 1];
+                if ($top['pending'] && $indent > $top['indent']) {
+                    $isSequence = $this->isSequenceItemLine($trimmed);
+                    if (!$isSequence && $this->mappingSeparator($trimmed) === false) {
+                        YamlParseException::raise('Indented block must be a mapping or sequence (line {line})', [
+                            'line' => $lineNumber,
+                        ]);
                     }
-
+                    $childType = $isSequence ? 'seq' : 'map';
+                    $top['value'][array_key_last($top['value'])] = [];
                     $stack[] = [
                         'indent' => $indent,
                         'type' => $childType,
                         'value' => &$top['value'][array_key_last($top['value'])],
-                        'pendingKey' => null,
-                        'pendingSeq' => false,
+                        'pending' => false,
                     ];
                 }
+                $top['pending'] = false;
             }
 
             // Establish current context.
             if ($root === null) {
-                $rootType = str_starts_with($trimmed, '-') ? 'seq' : 'map';
+                $rootType = $this->isSequenceItemLine($trimmed) ? 'seq' : 'map';
                 $root = [];
                 $stack[] = [
                     'indent' => 0,
                     'type' => $rootType,
                     'value' => &$root,
-                    'pendingKey' => null,
-                    'pendingSeq' => false,
+                    'pending' => false,
                 ];
             }
 
@@ -167,33 +164,51 @@ class YamlReader implements YamlReaderInterface
                 ]);
             }
 
-            if ($this->isSequenceItemLine($trimmed) || $trimmed === '-') {
+            $pos = null;
+            if ($this->isSequenceItemLine($trimmed)) {
                 if ($ctx['type'] !== 'seq') {
                     YamlParseException::raise('Sequence item not allowed in this context (line {line})', [
                         'line' => $lineNumber,
                     ]);
                 }
 
-                if ($trimmed === '-') {
-                    // Expect an indented block on following lines
-                    $ctx['pendingSeq'] = true;
+                $item = ltrim(substr($trimmed, 1));
+                if ($item === '' || $item[0] === '#') {
+                    $ctx['value'][] = null;
+                    $ctx['pending'] = true;
                     continue;
                 }
 
-                $valuePart = $this->stripTrailingYamlComment(trim(substr($trimmed, 1)));
-                if ($valuePart !== '' && ($valuePart[0] === '&' || $valuePart[0] === '*')) {
-                    YamlParseException::raise('Anchors and aliases are not supported (line {line})', [
-                        'line' => $lineNumber,
-                    ]);
-                }
-                if ($valuePart !== '' && ($valuePart[0] === '|' || $valuePart[0] === '>')) {
-                    [$text, $nextLine] = $this->parseBlockScalarValue($valuePart, $lines, $index + 1, $indent, $lineNumber);
-                    $ctx['value'][] = $text;
-                    $index = $nextLine - 1;
+                $pos = $this->mappingSeparator($item);
+                if ($pos === false) {
+                    $valuePart = $this->stripTrailingYamlComment($item);
+                    if ($valuePart[0] === '|' || $valuePart[0] === '>') {
+                        [$text, $nextLine] = $this->parseBlockScalarValue(
+                            $valuePart,
+                            $lines,
+                            $index + 1,
+                            $indent,
+                            $lineNumber,
+                        );
+                        $ctx['value'][] = $text;
+                        $index = $nextLine - 1;
+                    } else {
+                        $ctx['value'][] = $this->parseScalarOrInlineStructure($valuePart, $lineNumber);
+                    }
                     continue;
                 }
-                $ctx['value'][] = $this->parseScalarOrInlineStructure($valuePart, $lineNumber);
-                continue;
+
+                // In "- key: value", the first key sets the column for later mapping entries.
+                $indent += strlen($trimmed) - strlen($item);
+                $trimmed = $item;
+                $ctx['value'][] = [];
+                $stack[] = [
+                    'indent' => $indent,
+                    'type' => 'map',
+                    'value' => &$ctx['value'][array_key_last($ctx['value'])],
+                    'pending' => false,
+                ];
+                $ctx = &$stack[count($stack) - 1];
             }
 
             // Mapping entry.
@@ -203,7 +218,13 @@ class YamlReader implements YamlReaderInterface
                 ]);
             }
 
-            $pos = strpos($trimmed, ':');
+            if ($trimmed === '?' || str_starts_with($trimmed, '? ')) {
+                YamlParseException::raise('Complex mapping keys are not supported (line {line})', [
+                    'line' => $lineNumber,
+                ]);
+            }
+
+            $pos ??= $this->mappingSeparator($trimmed);
             if ($pos === false) {
                 YamlParseException::raise('Invalid mapping entry (missing colon) on line {line}', [
                     'line' => $lineNumber,
@@ -225,7 +246,7 @@ class YamlReader implements YamlReaderInterface
                 ]);
             }
 
-            if (isset($ctx['value'][$key])) {
+            if (array_key_exists($key, $ctx['value'])) {
                 YamlParseException::raise('Duplicate mapping key "{key}" (line {line})', [
                     'key' => $key,
                     'line' => $lineNumber,
@@ -241,23 +262,10 @@ class YamlReader implements YamlReaderInterface
                 continue;
             }
 
-            if ($valuePart !== '' && ($valuePart[0] === '&' || $valuePart[0] === '*')) {
-                YamlParseException::raise('Anchors and aliases are not supported (line {line})', [
-                    'line' => $lineNumber,
-                ]);
-            }
-
-            // Unsupported flow mapping (subset constraint).
-            if ($valuePart !== '' && $valuePart[0] === '{') {
-                YamlParseException::raise('Flow mapping is not supported (line {line})', [
-                    'line' => $lineNumber,
-                ]);
-            }
-
             if ($valuePart === '') {
                 // Value provided by an indented block or treated as null if no block appears.
                 $ctx['value'][$key] = null;
-                $ctx['pendingKey'] = $key;
+                $ctx['pending'] = true;
                 continue;
             }
 
@@ -266,10 +274,6 @@ class YamlReader implements YamlReaderInterface
 
         if ($root === null) {
             return [];
-        }
-
-        if (!is_array($root)) {
-            YamlParseException::raise('Root document must be a mapping or sequence');
         }
 
         return $root;
@@ -286,8 +290,10 @@ class YamlReader implements YamlReaderInterface
      */
     public function interpolate(array $data, array $variables = []): array
     {
+        /** @var array<int|string, mixed> $result */
         $result = $this->interpolateValue($data, $this->normalizePlaceholderVariables($variables));
-        return is_array($result) ? $result : $data;
+
+        return $result;
     }
 
     /**
@@ -307,12 +313,55 @@ class YamlReader implements YamlReaderInterface
         return $count;
     }
 
-    /**
-     * Determine whether a trimmed line starts a non-empty sequence item.
-     */
+    /** A colon in a quoted key, URL or trailing comment cannot start a mapping. */
+    protected function mappingSeparator(string $text): int|false
+    {
+        if ($text[0] === '[' || $text[0] === '{') {
+            return false;
+        }
+        if ($text[0] === "'" || $text[0] === '"') {
+            $end = $this->quotedEnd($text, 0);
+            if ($end === null) {
+                return false;
+            }
+            $pos = $end + 1 + strspn($text, ' ', $end + 1);
+            return ($text[$pos] ?? '') === ':' && ($text[$pos + 1] ?? ' ') === ' ' ? $pos : false;
+        }
+
+        $length = strlen($text);
+        for ($i = 0; $i < $length; $i++) {
+            if ($text[$i] === '#' && ($i === 0 || $text[$i - 1] === ' ')) {
+                break;
+            }
+            if ($text[$i] === ':' && ($i + 1 === $length || $text[$i + 1] === ' ')) {
+                return $i;
+            }
+        }
+        return false;
+    }
+
+    /** Skip escaped double quotes and doubled single quotes inside a quoted scalar. */
+    protected function quotedEnd(string $text, int $start): ?int
+    {
+        $quote = $text[$start];
+        $length = strlen($text);
+        for ($i = $start + 1; $i < $length; $i++) {
+            if ($quote === '"' && $text[$i] === '\\') {
+                $i++;
+            } elseif ($text[$i] === $quote) {
+                if ($quote === "'" && ($text[$i + 1] ?? '') === "'") {
+                    $i++;
+                } else {
+                    return $i;
+                }
+            }
+        }
+        return null;
+    }
+
     protected function isSequenceItemLine(string $trimmed): bool
     {
-        return str_starts_with($trimmed, '- ');
+        return $trimmed === '-' || str_starts_with($trimmed, '- ');
     }
 
     /**
@@ -343,7 +392,16 @@ class YamlReader implements YamlReaderInterface
         int    $lineNumber,
     ): array {
         $header = $this->parseBlockScalarHeader($valuePart, $lineNumber);
-        [$rawLines, $nextLine] = $this->readBlockScalarRawLines($lines, $startIndex, $baseIndent, $header['indentAddition']);
+        [$rawLines, $nextLine] = $this->readBlockScalarRawLines(
+            $lines,
+            $startIndex,
+            $baseIndent,
+            $header['indentAddition'],
+        );
+        // At EOF rawLines() already supplies the empty entry after a final newline.
+        if ($rawLines !== [] && $nextLine < count($lines)) {
+            $rawLines[] = '';
+        }
         $text = $header['style'] === 'folded'
             ? $this->foldFoldedLines($rawLines)
             : implode("\n", $rawLines);
@@ -415,8 +473,12 @@ class YamlReader implements YamlReaderInterface
      *
      * @return array{0: list<string>, 1: int}
      */
-    protected function readBlockScalarRawLines(array $lines, int $startIndex, int $baseIndent, ?int $indentAddition): array
-    {
+    protected function readBlockScalarRawLines(
+        array $lines,
+        int $startIndex,
+        int $baseIndent,
+        ?int $indentAddition,
+    ): array {
         $contentIndent = $indentAddition !== null ? $baseIndent + $indentAddition : null;
         /** @var list<string> $buffer */
         $buffer = [];
@@ -477,31 +539,17 @@ class YamlReader implements YamlReaderInterface
     protected function foldFoldedLines(array $lines): string
     {
         $out = '';
-        $buf = [];
+        $previous = '';
         foreach ($lines as $line) {
             if ($line === '') {
-                if ($buf !== []) {
-                    $out .= implode(' ', $buf);
-                    $buf = [];
-                }
                 $out .= "\n";
-                continue;
-            }
-            if ($line[0] === ' ') {
-                if ($buf !== []) {
-                    $out .= implode(' ', $buf);
-                    $buf = [];
+            } else {
+                if ($previous !== '') {
+                    $out .= $previous[0] === ' ' || $line[0] === ' ' ? "\n" : ' ';
                 }
-                if ($out !== '') {
-                    $out .= "\n";
-                }
-                $out .= ltrim($line);
-                continue;
+                $out .= $line[0] === ' ' ? ltrim($line) : rtrim($line);
             }
-            $buf[] = rtrim($line);
-        }
-        if ($buf !== []) {
-            $out .= implode(' ', $buf);
+            $previous = $line;
         }
 
         return $out;
@@ -535,13 +583,7 @@ class YamlReader implements YamlReaderInterface
      */
     protected function parseScalarOrInlineStructure(string $valuePart, int $line): mixed
     {
-        // Strip inline comment
-        $hashPos = $this->findCommentStart($valuePart);
-        if ($hashPos !== -1) {
-            $valuePart = rtrim(substr($valuePart, 0, $hashPos));
-        }
-
-        $valuePart = trim($valuePart);
+        // The enclosing line has already been scanned for comments.
         if ($valuePart === '') {
             return null;
         }
@@ -549,16 +591,25 @@ class YamlReader implements YamlReaderInterface
         $first = $valuePart[0];
         $last = $valuePart[strlen($valuePart) - 1];
 
-        // Flow sequence (one level, scalar items only)
-        if ($first === '[' && $last === ']') {
+        if ($first === '&' || $first === '*') {
+            YamlParseException::raise('Anchors and aliases are not supported (line {line})', ['line' => $line]);
+        }
+        if ($first === '{') {
+            YamlParseException::raise('Flow mapping is not supported (line {line})', ['line' => $line]);
+        }
+        if ($first === '!') {
+            YamlParseException::raise('Tags are not supported (line {line})', ['line' => $line]);
+        }
+        if ($first === '[') {
+            if ($last !== ']') {
+                YamlParseException::raise('Unclosed flow sequence (line {line})', ['line' => $line]);
+            }
             return $this->parseFlowSequence($valuePart, $line);
         }
-
-        if ($first === "'" && $last === "'") {
+        if ($first === "'") {
             return $this->parseSingleQuotedString($valuePart, $line);
         }
-
-        if ($first === '"' && $last === '"') {
+        if ($first === '"') {
             return $this->parseDoubleQuotedString($valuePart, $line);
         }
 
@@ -580,35 +631,19 @@ class YamlReader implements YamlReaderInterface
         }
 
         $items = [];
-        $buf = '';
-        $inSingle = false;
-        $inDouble = false;
+        $start = 0;
         $len = strlen($inner);
-
         for ($i = 0; $i < $len; $i++) {
             $ch = $inner[$i];
-
-            if ($ch === "'" && !$inDouble) {
-                $inSingle = !$inSingle;
-                $buf .= $ch;
-                continue;
+            if (($ch === "'" || $ch === '"') && $i === $start) {
+                $i = $this->quotedEnd($inner, $i) ?? $len;
+            } elseif ($ch === ',') {
+                $items[] = $this->parseFlowSequenceItem(substr($inner, $start, $i - $start), $line);
+                $start = $i + 1 + strspn($inner, ' ', $i + 1);
+                $i = $start - 1;
             }
-            if ($ch === '"' && !$inSingle) {
-                $inDouble = !$inDouble;
-                $buf .= $ch;
-                continue;
-            }
-
-            if ($ch === ',' && !$inSingle && !$inDouble) {
-                $items[] = $this->parseFlowSequenceItem($buf, $line);
-                $buf = '';
-                continue;
-            }
-
-            $buf .= $ch;
         }
-
-        $items[] = $this->parseFlowSequenceItem($buf, $line);
+        $items[] = $this->parseFlowSequenceItem(substr($inner, $start), $line);
 
         return $items;
     }
@@ -622,6 +657,12 @@ class YamlReader implements YamlReaderInterface
             ]);
         }
 
+        if ($token[0] === '#') {
+            YamlParseException::raise('Quote a flow sequence item starting with "#" (line {line})', [
+                'line' => $line,
+            ]);
+        }
+
         // Disallow nested flow collections in this subset.
         if ($token[0] === '[' || $token[0] === '{') {
             YamlParseException::raise('Nested flow collections are not supported (line {line})', [
@@ -629,48 +670,28 @@ class YamlReader implements YamlReaderInterface
             ]);
         }
 
-        // Scalars only (quoted or plain).
-        $first = $token[0];
-        $last = $token[strlen($token) - 1];
-        if ($first === "'" && $last === "'") {
-            return $this->parseSingleQuotedString($token, $line);
-        }
-        if ($first === '"' && $last === '"') {
-            return $this->parseDoubleQuotedString($token, $line);
-        }
-
-        return $this->parsePlainScalar($token, $line);
+        return $this->parseScalarOrInlineStructure($token, $line);
     }
 
     protected function findCommentStart(string $valuePart): int
     {
-        $inSingle = false;
-        $inDouble = false;
         $len = strlen($valuePart);
-
+        $atStart = true;
         for ($i = 0; $i < $len; $i++) {
             $ch = $valuePart[$i];
-            if ($ch === "'" && !$inDouble) {
-                $inSingle = !$inSingle;
-                continue;
-            }
-            if ($ch === '"' && !$inSingle) {
-                $inDouble = !$inDouble;
-                continue;
-            }
-            if ($ch === '#' && !$inSingle && !$inDouble) {
+            if ($ch === '#' && ($i === 0 || $valuePart[$i - 1] === ' ')) {
                 return $i;
             }
+            if ($atStart && ($ch === "'" || $ch === '"')) {
+                $i = $this->quotedEnd($valuePart, $i) ?? $len;
+            }
+            if ($ch !== ' ') {
+                $atStart = $valuePart[0] === '[' && ($ch === '[' || $ch === ',');
+            }
         }
-
         return -1;
     }
 
-    /**
-     * Parse a mapping key with the same quoted/plain scalar rules as values.
-     *
-     * Keys must be scalars (string/int/float/bool/null); sequences are rejected.
-     */
     protected function parseMappingKey(string $key, int $line): string
     {
         $parsed = $this->parseScalarOrInlineStructure($key, $line);
@@ -700,7 +721,7 @@ class YamlReader implements YamlReaderInterface
 
     protected function parseSingleQuotedString(string $value, int $line): string
     {
-        if (strlen($value) < 2) {
+        if ($this->quotedEnd($value, 0) !== strlen($value) - 1) {
             YamlParseException::raise('Invalid single-quoted string (line {line})', [
                 'line' => $line,
             ]);
@@ -713,7 +734,7 @@ class YamlReader implements YamlReaderInterface
 
     protected function parseDoubleQuotedString(string $value, int $line): string
     {
-        if (strlen($value) < 2) {
+        if ($this->quotedEnd($value, 0) !== strlen($value) - 1) {
             YamlParseException::raise('Invalid double-quoted string (line {line})', [
                 'line' => $line,
             ]);
@@ -867,12 +888,6 @@ class YamlReader implements YamlReaderInterface
         }
 
         if ($default !== null) {
-            if (str_contains($default, '${') || str_contains($default, '}')) {
-                YamlParseException::raise('Nested placeholders are not allowed in default values ({name})', [
-                    'name' => $name,
-                ]);
-            }
-
             return $default;
         }
 

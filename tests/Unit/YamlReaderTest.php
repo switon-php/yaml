@@ -12,6 +12,117 @@ use Switon\Yaml\Tests\Fixtures\YamlReaderProbe;
 
 class YamlReaderTest extends TestCase
 {
+    public function testFoldedTextResumesOnANewLineAfterIndentedContent(): void
+    {
+        $yaml = "note: >-\n  first\n    example\n  next\n  line\n";
+        $this->assertSame("first\nexample\nnext line", (new YamlReader())->parse($yaml)['note']);
+    }
+
+    public function testSiblingDoesNotConsumeBlockLineEnding(): void
+    {
+        $reader = new YamlReader();
+        foreach (['|', '>'] as $style) {
+            foreach (['' => "a\n", '+' => "a\n\n", '-' => 'a'] as $chomp => $expected) {
+                $yaml = "text: $style$chomp\n  a\n\n";
+                $this->assertSame($expected, $reader->parse($yaml . 'next: 1')['text']);
+                $this->assertSame($expected, $reader->parse($yaml)['text']);
+            }
+        }
+    }
+
+    public function testCompactMappingsUseTheFirstKeyColumnForContinuation(): void
+    {
+        $yaml = <<<'YAML'
+databases:
+  - host: db1
+    port: 5432
+  -   host: db2
+      options:
+        - name: ssl
+          enabled: true
+      port: 5433
+  - host: db3
+after: done
+YAML;
+        $this->assertSame([
+            'databases' => [
+                ['host' => 'db1', 'port' => 5432],
+                ['host' => 'db2', 'options' => [['name' => 'ssl', 'enabled' => true]], 'port' => 5433],
+                ['host' => 'db3'],
+            ],
+            'after' => 'done',
+        ], (new YamlReader())->parse($yaml));
+    }
+
+    public function testCompactMappingCanStartWithNestedOrBlockValue(): void
+    {
+        $yaml = <<<'YAML'
+- options: # optional
+    timeout: 10
+  name: first
+- notes: |-
+    first
+    second
+  name: last
+YAML;
+        $this->assertSame([
+            ['options' => ['timeout' => 10], 'name' => 'first'],
+            ['notes' => "first\nsecond", 'name' => 'last'],
+        ], (new YamlReader())->parse($yaml));
+    }
+
+    public function testMappingSeparatorsRespectQuotedKeysUrlsAndComments(): void
+    {
+        $yaml = <<<'YAML'
+- https://example.com:8443/docs#intro # note: link
+- 'name: literal'
+- "key: one": text#tag
+- 'it''s: valid': true
+- ["x\",y", "a: b", 'a # b']
+- don't panic # note: text
+YAML;
+        $this->assertSame([
+            'https://example.com:8443/docs#intro', 'name: literal',
+            ['key: one' => 'text#tag'], ["it's: valid" => true],
+            ['x",y', 'a: b', 'a # b'], "don't panic",
+        ], (new YamlReader())->parse($yaml));
+    }
+
+    #[DataProvider('invalidMappingAndScalarCases')]
+    public function testInvalidInputReportsOriginalLine(string $yaml, int $line): void
+    {
+        $this->expectException(YamlParseException::class);
+        $this->expectExceptionMessage("line $line");
+        (new YamlReader())->parse($yaml);
+    }
+
+    public static function invalidMappingAndScalarCases(): array
+    {
+        return [
+            'duplicate null' => ["a: null\na: 2", 2],
+            'duplicate empty' => ["a:\na: 2", 2],
+            'duplicate compact' => ["- a: ~\n  a: 2", 2],
+            'stale indentation' => ["a:\nb: 1\n  x: 2", 3],
+            'single quote' => ["a: 'abc", 1],
+            'double quote' => ['a: "abc', 1],
+            'flow list' => ['a: [one, two', 1],
+            'flow quote' => ['a: [one, "two]', 1],
+            'sequence tag' => ['- !tag value', 1],
+            'mapping tag' => ['a: !tag value', 1],
+        ];
+    }
+
+    public function testLeadingDashInAKeyDoesNotStartASequence(): void
+    {
+        $this->assertSame(['-flag' => ['-1' => 'low']], (new YamlReader())->parse("-flag: \n  -1: low"));
+    }
+
+    public function testEmptySequenceItemsKeepTheirPosition(): void
+    {
+        $yaml = "- # empty\n- name: first\n-\n  name: second\n-";
+        $this->assertSame([null, ['name' => 'first'], ['name' => 'second'], null], (new YamlReader())->parse($yaml));
+    }
+
     public function testIgnoresBlankLinesAndFullLineComments(): void
     {
         $yaml = <<<YAML
@@ -130,6 +241,58 @@ YAML;
         $this->assertSame("line\nnext", $data['double']);
     }
 
+    #[DataProvider('hashCases')]
+    public function testHashInDataAndTrailingComments(string $yaml, mixed $expected): void
+    {
+        $this->assertSame(['value' => $expected], (new YamlReader())->parse($yaml));
+    }
+
+    public static function hashCases(): array
+    {
+        return [
+            'URL fragment and trailing comment' => [
+                'value: https://example.org/docs#setup # link: help', 'https://example.org/docs#setup',
+            ],
+            'plain hash before space' => ['value: C# guide # comment', 'C# guide'],
+            'multiple hashes' => ['value: a##b#c  # ignored', 'a##b#c'],
+            'comment only' => ['value: #abc', null],
+            'quoted color' => ["value: '#abc' # color", '#abc'],
+            'escaped apostrophe' => ["value: 'it''s #1' # rank", "it's #1"],
+            'escaped double quote' => ['value: "say \\"hi\\" #1" # rank', 'say "hi" #1'],
+            'flow list' => [
+                'value: [a#b, "#tag", \'one # two\', "x\\", # y"] # ignored',
+                ['a#b', '#tag', 'one # two', 'x", # y'],
+            ],
+            'literal block' => ["value: |- # header\n  # heading\n  text # data\n# outside", "# heading\ntext # data"],
+            'folded block' => ["value: >- # header\n  # heading\n  text # data", '# heading text # data'],
+            'compact mapping' => [
+                "value:\n  - url: /docs#usage # link\n    '#key': '#tag' # note",
+                [['url' => '/docs#usage', '#key' => '#tag']],
+            ],
+        ];
+    }
+
+    #[DataProvider('unquotedHashItems')]
+    public function testHashCannotSilentlyCreateANullFlowItem(string $yaml): void
+    {
+        $this->expectException(YamlParseException::class);
+        $this->expectExceptionMessage('line 1');
+        (new YamlReader())->parse($yaml);
+    }
+
+    public static function unquotedHashItems(): array
+    {
+        return [['value: [#abc]'], ['value: [foo,#bar]'], ['value: [foo, #bar]']];
+    }
+
+    public function testInterpolationCannotIntroduceAComment(): void
+    {
+        $this->assertSame(
+            ['label' => 'Release #42'],
+            (new YamlReader())->read('label: ${LABEL} # ignored', ['LABEL' => 'Release #42'])
+        );
+    }
+
     public function testInlineCommentsAreIgnored(): void
     {
         $yaml = <<<YAML
@@ -187,6 +350,29 @@ YAML;
 
         $this->expectException(YamlParseException::class);
         $reader->parse($yaml);
+    }
+
+    public function testUnsupportedDocumentMarkersWithTrailingCommentAreRejected(): void
+    {
+        $reader = new YamlReader();
+
+        foreach (["--- # start\nkey: value\n", "... # end\nkey: value\n"] as $yaml) {
+            try {
+                $reader->parse($yaml);
+                $this->fail('Expected YamlParseException');
+            } catch (YamlParseException $e) {
+                $this->assertStringContainsString('Multi-document markers are not allowed', $e->getMessage());
+            }
+        }
+    }
+
+    public function testUnsupportedRootFlowMappingIsRejected(): void
+    {
+        $reader = new YamlReader();
+
+        $this->expectException(YamlParseException::class);
+        $this->expectExceptionMessage('Flow mapping is not supported');
+        $reader->parse('{a: 1}');
     }
 
     public function testUnsupportedAnchorsAndAliasesAreRejected(): void
@@ -369,6 +555,24 @@ YAML;
         $this->expectException(YamlParseException::class);
         $this->expectExceptionMessage('Invalid mapping entry (missing colon)');
         $reader->parse("key: ok\nnot a mapping line\n");
+    }
+
+    public function testRejectsComplexMappingKey(): void
+    {
+        $reader = new YamlReader();
+
+        $this->expectException(YamlParseException::class);
+        $this->expectExceptionMessage('Complex mapping keys are not supported');
+        $reader->parse("? key\n: value\n");
+    }
+
+    public function testRejectsIndentedScalarBlockForEmptyMappingValue(): void
+    {
+        $reader = new YamlReader();
+
+        $this->expectException(YamlParseException::class);
+        $this->expectExceptionMessage('Indented block must be a mapping or sequence');
+        $reader->parse("key:\n  just a scalar\n");
     }
 
     public function testRejectsRootIndentWhenFirstContentLineIsIndented(): void
@@ -647,7 +851,7 @@ YAML;
         $reader = new YamlReader();
         $data = $reader->parse($yaml);
 
-        $this->assertSame('content-line', $data['root']['key']);
+        $this->assertSame("content-line\n", $data['root']['key']);
         $this->assertSame('next', $data['sibling']);
     }
 
