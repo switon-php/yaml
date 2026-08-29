@@ -67,9 +67,9 @@ interface YamlReaderInterface
 
     /**
      * Expand `${NAME}` or `${NAME:-fallback}` in string values at any depth.
-     * Missing and empty values select the fallback. Numeric and boolean replacements
-     * become text. Keys and non-string nodes are unchanged. YAML quoting has no effect
-     * at this stage and replacement text is never expanded again.
+     * Only missing variables and empty strings select the fallback. Numbers and booleans
+     * become text, so `0` and `false` expand to `"0"` and `"false"`. Keys and non-string
+     * nodes stay unchanged. Quoting has no effect and replacements are never expanded again.
      *
      * @param array<int|string, mixed> $data
      * @param array<string, string|int|float|bool> $variables

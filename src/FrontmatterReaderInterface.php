@@ -31,7 +31,7 @@ interface FrontmatterReaderInterface
      * Read frontmatter starting at the beginning of the Markdown. Keep placeholders
      * literal in metadata and trim surrounding whitespace from the remaining body.
      *
-     * @return FrontmatterDocument|null Null when no frontmatter block is detected.
+     * @return FrontmatterDocument|null Null if the opening or closing `---` line is missing.
      *
      * @throws \Switon\Yaml\Exception\YamlParseException The fenced metadata contains invalid YAML.
      */
