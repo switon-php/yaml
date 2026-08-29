@@ -18,6 +18,37 @@ class FrontmatterReaderTest extends TestCase
         return new TestFrontmatterReader(new YamlReader(), $filesystem);
     }
 
+    public function testEmptyFrontmatterAndCompleteClosingLine(): void
+    {
+        $reader = $this->reader();
+        foreach (["\n", "\r\n"] as $eol) {
+            $doc = $reader->parse("---{$eol}---{$eol}Body");
+            $this->assertSame([], $doc?->meta);
+            $this->assertSame('Body', $doc->body);
+        }
+        $this->assertNull($reader->parse("---\nname: test\n---more\nBody"));
+        $this->assertNull($reader->parse("---\nname: test\n----\nBody"));
+        $this->assertSame(['name' => 'test'], $reader->parse("---\nname: test\n---")?->meta);
+    }
+
+    public function testClosingFencePreservesTheMetadataBlockLineEnding(): void
+    {
+        $doc = $this->reader()->parse("---\nsummary: |\n  first\n  second\n---\nBody");
+        $this->assertSame("first\nsecond\n", $doc?->meta['summary']);
+    }
+
+    public function testOpeningFenceAllowsTrailingSpaces(): void
+    {
+        $reader = $this->reader();
+
+        $doc = $reader->parse("--- \nname: test\n--- \nBody");
+        $this->assertNotNull($doc);
+        $this->assertSame(['name' => 'test'], $doc->meta);
+        $this->assertSame('Body', $doc->body);
+        $this->assertSame(['name' => 'test'], $reader->parse("---\t\r\nname: test\r\n---\r\nBody")?->meta);
+        $this->assertNull($reader->parse("--- name: test\n---\nBody"));
+    }
+
     public function testParsesMetaBodyAndId(): void
     {
         $markdown = <<<'MD'

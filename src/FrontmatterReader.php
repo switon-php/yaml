@@ -7,9 +7,8 @@ namespace Switon\Yaml;
 use Switon\Core\Attribute\Autowired;
 use Switon\Core\FilesystemInterface;
 
+use function preg_match;
 use function strlen;
-use function str_starts_with;
-use function strpos;
 use function substr;
 use function trim;
 
@@ -46,25 +45,18 @@ class FrontmatterReader implements FrontmatterReaderInterface
      */
     protected function split(string $raw): ?array
     {
-        if (!str_starts_with($raw, "---\n") && !str_starts_with($raw, "---\r\n")) {
+        if (!preg_match('/^---[ \t]*\r?\n/', $raw, $open)) {
             return null;
         }
 
-        $offset = str_starts_with($raw, "---\r\n") ? 5 : 4;
-        $end = strpos($raw, "\n---", $offset);
-        if ($end === false) {
+        $offset = strlen($open[0]);
+        if (!preg_match('/^---[ \t]*\r?$/m', $raw, $match, PREG_OFFSET_CAPTURE, $offset)) {
             return null;
         }
 
+        $end = $match[0][1];
         $yaml = substr($raw, $offset, $end - $offset);
-        $bodyStart = $end + strlen("\n---");
-        if (isset($raw[$bodyStart]) && ($raw[$bodyStart] === "\n" || $raw[$bodyStart] === "\r")) {
-            if ($raw[$bodyStart] === "\r" && ($raw[$bodyStart + 1] ?? '') === "\n") {
-                $bodyStart += 2;
-            } else {
-                $bodyStart += 1;
-            }
-        }
+        $bodyStart = $end + 3;
 
         return [
             'yaml' => $yaml,
